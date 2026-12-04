@@ -133,10 +133,8 @@ def prepare_data(args) -> tuple[DataLoader, DataLoader, dict[str, int], int, int
     print(f"[data] train batches: {len(train_loader)}, val batches: {len(val_loader)}")
     return train_loader, val_loader, vocab, len(vocab), len(train_ids), len(val_ids)
 
-# ============================================================
-# Пункт 2: Модель
-# ============================================================
 
+# Пункт 2: Модель
 class CausalSelfAttention(nn.Module):
     """Механизм внимания с causal-маской (токен i видит только токены <= i).
     
@@ -327,9 +325,8 @@ def create_model(vocab_size: int) -> tuple[TransformerDecoder, int]:
     print(f"[model] число параметров: {n_params:,}")
     return model, n_params
 
-# ============================================================
+
 # Пункт 3: Обучение
-# ============================================================
 
 def fixed_val_windows(val_dataset, n: int = 20):
     """Берёт n первых окон из валидации как фиксированный набор.
@@ -377,7 +374,7 @@ def train_model(model, train_loader, val_loader, device, args, seed):
     model.train()
     rows = []
 
-    # --- строка step=0 ДО первого обновления ---
+    # строка step=0 ДО первого обновления 
     # train_loss на одном батче, val_loss на фиксированных окнах
     x0, y0 = next(data_iter)
     x0, y0 = x0.to(device), y0.to(device)
@@ -388,7 +385,7 @@ def train_model(model, train_loader, val_loader, device, args, seed):
     rows.append((0, first_train, first_val))
     print(f"[train] step 0: train_loss={first_train:.4f}, val_loss={first_val:.4f}")
 
-    # --- основной цикл ---
+    # основной цикл
     running_loss = 0.0
     t_start = time.time()
     # Сохраняем модель на шаге 0 (до обучения)
@@ -431,9 +428,8 @@ def save_train_curve(rows, path: Path) -> None:
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(f"[train] сохранён train_curve.csv ({len(rows)} строк)")
 
-# ============================================================
+
 # Пункт 4: Образцы по шагам
-# ============================================================
 
 def generate_text(model, prompt_tokens: list[int], max_new_tokens: int, 
                   temperature: float = 1.0, device: str = "cpu") -> list[int]:
@@ -544,9 +540,8 @@ def save_samples(samples: list[dict], path: Path) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"[samples] сохранён samples.json ({len(samples)} образцов)")
 
-# ============================================================
+
 # Пункт 5: Генерация руками
-# ============================================================
 
 def generate_with_modes(model, prompt_tokens: list[int], max_new_tokens: int,
                         temperature: float = 1.0, top_p: float = None,
@@ -694,9 +689,8 @@ def save_generation(runs: list[dict], path: Path) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"[gen] сохранён generation.json ({len(runs)} режимов)")
 
-# ============================================================
+
 # Пункт 6: Счетчики против трансформера
-# ============================================================
 
 class BigramModel:
     """Биграммная модель со сглаживанием Лапласа (из работы 1)."""
@@ -889,7 +883,7 @@ def main() -> None:
     )
     print(f"[model] сохранён tiny_config.json")
     
-        # Пункт 3: Обучение
+    # Пункт 3: Обучение
     seed = 0
     torch.manual_seed(seed)
     np.random.seed(seed)
@@ -924,12 +918,12 @@ def main() -> None:
     samples = generate_samples(model, vocab, device, steps_to_save)
     save_samples(samples, ARTIFACTS / "samples.json")
     
-      # Пункт 5: Генерация руками
+    # Пункт 5: Генерация руками
     max_new_tokens = 40 if args.fast else 80
     runs = generate_all_modes(model, vocab, device, max_new_tokens)
     save_generation(runs, ARTIFACTS / "generation.json")
     
-        # Пункт 6: Счетчики против трансформера
+    # Пункт 6: Счетчики против трансформера
     # Нужно получить обучающие и валидационные слова (не токены!)
     # Для этого заново токенизируем корпус, но сохраняем слова
     
