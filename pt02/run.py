@@ -66,37 +66,27 @@ def apply_bpe_to_word(word: str, ranks: dict[tuple[str, str], int]) -> list[str]
     return tokens
 
 
-def tokenize_corpus(text: str, merges: list[tuple[str, str]]) -> tuple[list[int], dict[str, int]]:
-    """Токенизирует корпус через BPE. Возвращает (список id токенов, словарь token->id)."""
+def tokenize_corpus(text, merges):
+    """Токенизирует корпус через BPE. Сначала делит слова на train/val,
+    потом токенизирует каждую часть отдельно, чтобы словарь строился
+    только по обучающим словам."""
     text = text.lower().replace("ё", "е")
     words = re.findall(r"[а-я]+(?:-[а-я]+)*", text)
-    print(f"[data] выделено {len(words)} слов")
+    cut = int(len(words) * 0.9)
+    train_words, val_words = words[:cut], words[cut:]
 
-    ranks = {(a, b): i for i, (a, b) in enumerate(merges)}
-    vocab: dict[str, int] = {}
-    token_id = 0
-    all_ids: list[int] = []
+    ranks = {tuple(pair): i for i, pair in enumerate(merges)}
+    vocab = {}
 
-    for word in words:
-        word_tokens = apply_bpe_to_word(word, ranks)
-        for token in word_tokens:
-            if token not in vocab:
-                vocab[token] = token_id
-                token_id += 1
-            all_ids.append(vocab[token])
+    def encode(part):
+        ids = []
+        for word in part:
+            for token in apply_bpe_to_word(word, ranks):
+                ids.append(vocab.setdefault(token, len(vocab)))
+        return ids
 
-    print(f"[data] размер словаря: {len(vocab)}")
-    print(f"[data] всего токенов в корпусе: {len(all_ids)}")
-    return all_ids, vocab
-
-
-def split_tokens(ids: list[int], val_ratio: float = 0.1) -> tuple[list[int], list[int]]:
-    """Разделяет токены на train/val (хвостовое разделение)."""
-    split_idx = int(len(ids) * (1 - val_ratio))
-    train = ids[:split_idx]
-    val = ids[split_idx:]
-    print(f"[data] train: {len(train)} токенов, val: {len(val)} токенов")
-    return train, val
+    train_ids, val_ids = encode(train_words), encode(val_words)
+    return train_ids, val_ids, vocab, train_words, val_words
 
 
 class TokenWindowDataset(Dataset):
@@ -114,13 +104,14 @@ class TokenWindowDataset(Dataset):
         return torch.tensor(x, dtype=torch.long), torch.tensor(y, dtype=torch.long)
 
 
-def prepare_data(args) -> tuple[DataLoader, DataLoader, dict[str, int], int, int, int]:
+def prepare_data(args):
     """Подготавливает данные для обучения."""
     download_corpus()
     merges = load_bpe_merges(BPE)
     text = CORPUS.read_text(encoding="utf-8")
-    all_ids, vocab = tokenize_corpus(text, merges)
-    train_ids, val_ids = split_tokens(all_ids)
+    train_ids, val_ids, vocab, train_words, val_words = tokenize_corpus(text, merges)
+    print(f"[data] train words: {len(train_words)}, val words: {len(val_words)}")
+    print(f"[data] train tokens: {len(train_ids)}, val tokens: {len(val_ids)}")
 
     context = 128
     train_dataset = TokenWindowDataset(train_ids, context)
@@ -131,7 +122,7 @@ def prepare_data(args) -> tuple[DataLoader, DataLoader, dict[str, int], int, int
     val_loader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False, num_workers=0)
 
     print(f"[data] train batches: {len(train_loader)}, val batches: {len(val_loader)}")
-    return train_loader, val_loader, vocab, len(vocab), len(train_ids), len(val_ids)
+    return train_loader, val_loader, vocab, train_words, val_words
 
 
 # Пункт 2: Модель
@@ -350,10 +341,10 @@ def evaluate(model, X: torch.Tensor, Y: torch.Tensor, device) -> float:
     return loss.item()
 
 
-def train_model(model, train_loader, val_loader, device, args, seed):
+def train_model(model, train_loader, val_loader, device, args, sample_steps):
     """Основной цикл обучения. Возвращает список строк для train_curve.csv."""
     # --- параметры из задания ---
-    max_steps = 200 if args.fast else 2000
+    max_steps = sample_steps[-1]
     log_every = 25 if args.fast else 100
     lr = 1e-3
     batch = 16 if args.fast else 32
@@ -412,7 +403,7 @@ def train_model(model, train_loader, val_loader, device, args, seed):
             running_loss = 0.0
         
         # Сохраняем модель на нужных шагах
-        if step in [100, 500, max_steps]:
+        if step in sample_steps:
             save_model(model, ARTIFACTS / f"model_step_{step}.pt")
 
     minutes = (time.time() - t_start) / 60
@@ -606,17 +597,14 @@ def find_loop_start(ids):
     """Находит позицию первого зацикливания (четверка токенов, которая уже встречалась).
     
     Возвращает позицию начала цикла или None, если цикла нет.
+    Использует set для корректной обработки перекрывающихся четверок.
     """
-    if len(ids) < 8:  # Нужно минимум 2 четверки
-        return None
-    
-    for i in range(4, len(ids) - 3):
-        quad = tuple(ids[i:i+4])
-        # Ищем эту четверку раньше
-        for j in range(0, i):
-            if tuple(ids[j:j+4]) == quad:
-                return i
-    
+    seen = set()
+    for start in range(len(ids) - 3):
+        window = tuple(ids[start:start + 4])
+        if window in seen:
+            return start
+        seen.add(window)
     return None
 
 
@@ -853,8 +841,11 @@ def main() -> None:
     ap.add_argument("--fast", action="store_true", help="быстрый режим для CI")
     args = ap.parse_args()
     ARTIFACTS.mkdir(exist_ok=True)
-        # Пункт 1: Данные
-    train_loader, val_loader, vocab, vocab_size, train_tokens, val_tokens = prepare_data(args)
+    # Пункт 1: Данные
+    train_loader, val_loader, vocab, train_words, val_words = prepare_data(args)
+    vocab_size = len(vocab)
+    train_tokens = len(train_loader.dataset.tokens)
+    val_tokens = len(val_loader.dataset.tokens)
 
     # Покажем первые 10 токенов словаря для проверки
     id_to_token = {v: k for k, v in vocab.items()}
@@ -883,7 +874,7 @@ def main() -> None:
     )
     print(f"[model] сохранён tiny_config.json")
     
-    # Пункт 3: Обучение
+        # Пункт 3: Обучение
     seed = 0
     torch.manual_seed(seed)
     np.random.seed(seed)
@@ -893,8 +884,11 @@ def main() -> None:
     print(f"[train] device: {device}")
     model = model.to(device)
 
+    # Определяем шаги для сохранения модели и генерации образцов
+    sample_steps = [0, 50, 100, 200] if args.fast else [0, 100, 500, 2000]
+
     rows, minutes, max_steps, batch, lr = train_model(
-        model, train_loader, val_loader, device, args, seed
+        model, train_loader, val_loader, device, args, sample_steps
     )
     save_train_curve(rows, ARTIFACTS / "train_curve.csv")
 
@@ -914,8 +908,8 @@ def main() -> None:
     print(f"[train] tiny_config.json обновлён")
 
     # Пункт 4: Образцы по шагам
-    steps_to_save = [0, 100, 500, max_steps]
-    samples = generate_samples(model, vocab, device, steps_to_save)
+    sample_steps = [0, 50, 100, 200] if args.fast else [0, 100, 500, 2000]
+    samples = generate_samples(model, vocab, device, sample_steps)
     save_samples(samples, ARTIFACTS / "samples.json")
     
     # Пункт 5: Генерация руками
@@ -924,19 +918,6 @@ def main() -> None:
     save_generation(runs, ARTIFACTS / "generation.json")
     
     # Пункт 6: Счетчики против трансформера
-    # Нужно получить обучающие и валидационные слова (не токены!)
-    # Для этого заново токенизируем корпус, но сохраняем слова
-    
-    text = CORPUS.read_text(encoding="utf-8")
-    text_normalized = text.lower().replace("ё", "е")
-    all_words = re.findall(r"[а-я]+(?:-[а-я]+)*", text_normalized)
-    
-    split_idx = int(len(all_words) * 0.9)
-    train_words = all_words[:split_idx]
-    val_words = all_words[split_idx:]
-    
-    print(f"[eval] train words: {len(train_words)}, val words: {len(val_words)}")
-    
     eval_result = compare_models(train_words, val_words, [], vocab, model, device, args)
     save_eval(eval_result, ARTIFACTS / "eval.json")
     

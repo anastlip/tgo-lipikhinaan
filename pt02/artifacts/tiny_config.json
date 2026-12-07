@@ -7,12 +7,12 @@
   "context": 128,
   "n_params": 1202167,
   "bpe_merges": 1500,
-  "train_tokens": 750318,
-  "val_tokens": 83369,
+  "train_tokens": 751171,
+  "val_tokens": 82516,
   "steps": 2000,
   "batch": 32,
   "lr": 0.001,
   "seed": 0,
-  "train_minutes": 8.4,
+  "train_minutes": 10.1,
   "device": "cpu"
 }
